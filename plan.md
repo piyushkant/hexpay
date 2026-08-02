@@ -1,0 +1,397 @@
+# HexPay: architecture plan
+
+A mobile payments platform, built to learn and demonstrate the architecture that
+real, high-volume payment platforms use: a BFF in front of independently-owned
+core services, coordinated through events, with the resilience, consistency, and
+observability patterns that moving money actually requires.
+
+This is project #2 in a two-project portfolio. Project #1 (`stashbox`) taught
+**hexagonal architecture inside one service**: pure domain, ports, adapters. This
+project reuses that pattern inside *every* service, and adds the thing stashbox
+never needed: **multiple services that must stay correct together** (saga,
+outbox, idempotency, CQRS). If you have not read the stashbox architecture doc,
+you don't need it to follow this one, everything here is explained from scratch.
+
+Built with Claude Code end to end (the AI-assisted engineering part of the job
+this is aimed at).
+
+---
+
+## 0. What HexPay actually does
+
+A simple wallet-based payments product, the same shape as PayPay, LINE Pay,
+Venmo, or Alipay, scaled down to a learnable size:
+
+- A user has a **wallet** with a balance.
+- **Top up** the wallet from a linked bank/card (a mocked external gateway; we
+  are not integrating a real bank).
+- **Send money** to another user (P2P transfer).
+- **Pay a merchant** via a QR code.
+- **View transaction history**, searchable.
+- Behind the scenes: every payment is risk-scored, and a settled payment can be
+  **refunded** correctly.
+
+---
+
+## 1. The big picture: who owns what
+
+```
+                     ┌────────────────────── BFF ──────────────────────┐
+   Mobile / Web ────►│  Kotlin + Spring Boot, hexagonal internally.     │
+   client            │  Talks to core services over REST and reads the │
+                     │  search index for history. Owns NOTHING of its  │
+                     │  own except caching and idempotency bookkeeping.│
+                     └──┬──────────┬──────────┬──────────┬─────────────┘
+                        │          │          │          │
+                 ┌──────▼───┐┌─────▼─────┐┌───▼──────┐┌──▼──────────┐
+                 │  Wallet  ││  Payment  ││  Fraud   ││ User /      │
+                 │  Service ││  Service  ││  Service ││ Merchant    │
+                 │          ││ (the saga ││ (risk    ││ Service     │
+                 │ balances,││ orchestr- ││ scoring) ││             │
+                 │ ledger   ││  ator)    ││          ││             │
+                 └────┬─────┘└─────┬─────┘└────┬─────┘└──────┬──────┘
+                      │            │            │             │
+                   MySQL/       MySQL/        TiDB        DynamoDB
+                   Aurora       Aurora       (HTAP)
+
+                      ▲            │            ▲             ▲
+                      └──── Kafka events flow between these ──┘
+
+                 ┌───────────────────┐   ┌──────────────────────┐
+                 │  Notification Svc │   │  Read-Model Service   │
+                 │  (consumes events,│   │  (consumes events,    │
+                 │   notifies user)  │   │   builds a searchable │
+                 │                   │   │   history index)      │
+                 └───────────────────┘   └──────────┬─────────────┘
+                                                      │
+                                                Elasticsearch
+                                          (this is what the BFF's
+                                           "GET /transactions" reads)
+```
+
+### Why the BFF cannot just read Wallet's database directly
+
+This is the single most important rule in the whole system: **each service owns
+its data, and nobody else touches that database, ever.** The BFF, or any other
+service, only reaches a service through its **API or its published events**.
+
+Why this matters: if the BFF (or Fraud Service) queried Wallet's MySQL tables
+directly, Wallet could never change its schema, switch databases, or add a
+column without breaking other services that silently depend on its internal
+table shape. The API/event contract is the *only* thing other services are
+allowed to depend on. This is called **database-per-service**, and it's what
+makes each service independently deployable and replaceable.
+
+Mobile analogy: this is exactly why one feature module in a modular Android app
+never reads another feature module's Room database directly, it goes through
+that module's repository/public API. Same discipline, backend-scale.
+
+---
+
+## 2. Inside one service: hexagonal, reused
+
+Every service below (Wallet, Payment, Fraud, User) is internally structured
+exactly like `stashbox`'s backend: a pure **domain** at the center, **ports**
+(interfaces) the domain depends on, and **adapters** (JPA, Kafka, HTTP) plugged
+in from the edges. If this is new to you, see `stashbox`'s
+`docs/hexagonal-architecture-plan.md` for the full explanation; the short
+version:
+
+> Business rules live in a pure Kotlin class with no framework imports.
+> Everything the domain needs from outside (database, message bus, another
+> service) is declared as an interface the domain owns. Concrete
+> implementations plug in from the outside. Dependencies always point inward.
+
+Concretely for **Wallet Service** (the first one we build):
+- **Domain:** `Wallet` (balance, owner), `LedgerEntry` (a double-entry
+  bookkeeping row), and the rule "a transfer only succeeds if the source wallet
+  has sufficient balance."
+- **Inbound port:** `TransferFundsUseCase` (what the service offers).
+- **Outbound ports:** `WalletRepository` (persistence), `PaymentEventPublisher`
+  (publishing `WalletDebited`/`PaymentSettled` to Kafka).
+- **Adapters:** a Kafka **consumer** (inbound: reacts to
+  `PaymentAuthorizationRequested`), a JPA **persistence adapter** (MySQL), a
+  Kafka **producer** (outbound: publishes the result).
+
+Every other service repeats this shape. Once you've built one, you've built the
+pattern for all of them.
+
+---
+
+## 3. The new part: how services stay correct together
+
+This is what stashbox never needed, because it was one service. HexPay has
+several services that must agree on the state of a payment without ever
+sharing a database or a single transaction. Four ideas make that possible.
+
+### 3a. Why not just call each other synchronously, like the BFF calls a service?
+
+A synchronous REST call couples two services **in time**: if Wallet Service is
+down for even 10 seconds, a direct call from Payment Service fails immediately,
+and the whole payment has to be retried or rejected.
+
+An **event** (published to Kafka) decouples the two services in time: if Wallet
+Service is briefly down, the event just waits in Kafka. When Wallet Service
+comes back, it picks up exactly where it left off. Nothing times out on the
+client side, and nothing is lost.
+
+Trade-off, worth being honest about: synchronous calls are simpler and give you
+an answer immediately; async events are more resilient to partial failure, but
+the system is only **eventually consistent**, there's a brief window where a
+payment is "in progress" and not yet final. The BFF still calls Payment Service
+synchronously to *start* the saga and return an initial `PENDING` status fast;
+the client then polls or is notified when it's final.
+
+### 3b. The Saga pattern: HexPay's payment flow, step by step
+
+A **saga** is a sequence of local transactions, each inside a different
+service, coordinated by events. Each step either moves the saga forward, or, if
+something fails partway through, triggers a **compensating action** that undoes
+the steps already taken. There is no single distributed transaction spanning
+services, that doesn't scale and doesn't fail gracefully; a saga is the
+alternative.
+
+HexPay's P2P / merchant payment saga:
+
+```
+ 1. BFF -> Payment Service:  POST /payments {from, to, amount, idempotencyKey}
+ 2. Payment Service:         INSERT PaymentRequest (status=INITIATED)
+                             INSERT outbox row            } same local
+                             in ONE database transaction  } transaction
+ 3. Outbox relay:            reads the outbox row, publishes
+                             `payment.initiated` to Kafka
+ 4. Wallet Service consumes `payment.initiated`:
+      - ONE atomic local transaction: debit `from` wallet, credit `to`
+        wallet, write two LedgerEntry rows (double-entry bookkeeping).
+      - Publishes `payment.settled` (success) or `payment.failed`
+        (insufficient balance / wallet not found).
+ 5. Payment Service consumes the result, updates its own row to
+    SETTLED or FAILED.
+ 6. Notification Service (later phase) consumes the final status and
+    notifies the user.
+```
+
+**Why is the transfer one atomic step inside Wallet Service, instead of two
+separate saga steps (debit, then credit)?** Because both wallets live in the
+*same* service, the *same* consistency boundary. A single local database
+transaction can debit one row and credit another atomically, no saga needed
+for that part. Sagas are for coordinating **across** services that do not share
+a database; inside one service, use a normal ACID transaction. This distinction
+is exactly the kind of trade-off a system design interview asks about.
+
+**Compensating action, made concrete: refunds.** A settled payment can be
+refunded. Payment Service starts a *new*, reverse saga: publish
+`payment.refund.requested`, Wallet Service does the reverse transfer (credit
+back the payer, debit the payee), and publishes `payment.refunded`. If a
+payment needs to be cancelled *before* it settled (say, risk rejects it), no
+money ever moved, so there is nothing to compensate, the saga just ends in
+`FAILED`. The compensation is only needed for undoing a step that already
+happened.
+
+### 3c. The Outbox pattern: publishing reliably
+
+**The problem this solves (the "dual write" problem):** Payment Service needs
+to (1) save the `PaymentRequest` to its database and (2) publish
+`payment.initiated` to Kafka. If these are two separate operations, there's a
+gap where one can succeed and the other fail: the database commits but the
+Kafka publish times out, and now a payment exists that nobody downstream will
+ever process. Or the reverse: an event is published for a database write that
+then rolls back.
+
+**The fix:** write the event to an **outbox table**, in the *same database, in
+the same transaction* as the `PaymentRequest` row. The database engine
+guarantees both rows commit together or neither does, that's what a
+transaction *is*. Nothing else needs to be reliable at that moment.
+
+A separate, independent process (in HexPay's MVP: a simple `@Scheduled` poller
+that runs every few hundred milliseconds and queries unpublished outbox rows)
+reads that table and publishes to Kafka, marking each row as sent once
+successful. If the publish fails, the row just stays unpublished and gets
+retried on the next poll, nothing is lost, because the source of truth (the
+outbox row) was safely committed to the database from the start.
+
+*Production-grade upgrade, worth naming in an interview even though HexPay's
+MVP uses the simpler poller:* Debezium or another CDC (change-data-capture)
+tool reads the database's write-ahead log directly and streams outbox rows to
+Kafka with lower latency and no polling delay.
+
+### 3d. Idempotency: two different problems, two different fixes
+
+**Client-facing idempotency (the client might retry).** If a mobile client's
+`POST /payments` times out, it doesn't know whether the payment was created or
+not, retrying is the only safe option, so the server must make that retry
+harmless. The client sends an `Idempotency-Key` header; before creating a new
+`PaymentRequest`, we check whether that key was already used (a unique
+constraint on the key, or a Redis `SETNX`). If it was, we return the
+**existing** result instead of creating a second payment.
+
+**Event-consumer idempotency (Kafka can redeliver).** Kafka is
+**at-least-once** by default, a consumer can see the same message twice (for
+example after a rebalance). So Wallet Service, consuming
+`payment.initiated`, must not transfer the money twice if it sees the event
+twice. Fix: record the payment ID as "already processed" (a unique constraint
+on a `processed_events` table, or a Redis key with a TTL) and skip the transfer
+if it's already there.
+
+These are genuinely different problems (a client retrying an HTTP call vs. a
+message bus redelivering an event) with genuinely different fixes. Keeping them
+distinct, instead of hand-waving "idempotency" as one thing, is a strong signal
+in an interview.
+
+### 3e. CQRS: writing money and reading history are different problems
+
+The **write side** (Payment Service, Wallet Service) is optimized for
+correctness: relational, ACID, saga-coordinated, and deliberately not fast for
+flexible queries like "show me all my transactions over ¥5000 in the last
+month, sorted by merchant." Query-ing that directly against the ledger tables
+would be slow and would compete for resources with the thing that must never
+be slow: the actual money movement.
+
+The **read side** solves this by not touching the write-side tables at all. A
+**Read-Model Service** consumes every payment lifecycle event off Kafka
+(`payment.initiated`, `.settled`, `.failed`, `.refunded`) and builds a
+denormalized, search-optimized copy in **Elasticsearch**. The BFF's
+`GET /transactions` reads *only* from this index, never from Payment or
+Wallet's databases.
+
+This is **Command Query Responsibility Segregation**: commands (writes) go
+through the saga and stay strict; queries (reads) are served from a
+purpose-built store, fed asynchronously by the same events, that can scale and
+evolve on its own. The read side is allowed to lag by a second or two behind
+the write side (eventual consistency again), which is a completely acceptable
+trade-off for a transaction history screen.
+
+---
+
+## 4. Database choices, grounded in these specific services
+
+| Database | Owning service | Why this one |
+|---|---|---|
+| **MySQL / Aurora** | Wallet Service, Payment Service | Money needs ACID transactions and strict consistency, a lost balance update or a double-spend is unacceptable. This is the ledger; relational integrity is the right tool. |
+| **DynamoDB** | User / Merchant Service | Simple key-value lookups (user by ID, merchant by QR code) at very high read volume, millions of users, no joins needed, flexible profile schema. |
+| **TiDB (HTAP)** | Fraud Service | MySQL-wire-compatible, but handles transactional writes (record every check) *and* real-time analytical queries (velocity patterns, spend anomalies) on the same data, no separate ETL pipeline to an analytics store needed. Exactly the dual need fraud scoring has. |
+
+Rough schema sketch (Wallet Service, the first one we build):
+
+```
+wallet            id, owner_user_id, balance, version (optimistic locking)
+ledger_entry      id, wallet_id, payment_id, direction (DEBIT/CREDIT), amount, created_at
+```
+
+```
+payment_request   id, from_wallet_id, to_wallet_id, amount, status, idempotency_key, created_at
+outbox            id, aggregate_id, event_type, payload_json, published (bool), created_at
+```
+
+---
+
+## 5. Kafka topics, concretely
+
+| Topic | Producer | Consumer(s) | Purpose |
+|---|---|---|---|
+| `payment.initiated` | Payment Service | Wallet Service, (later) Fraud Service | Start the saga |
+| `payment.settled` | Wallet Service | Payment Service, Notification Service, Read-Model Service | Money moved successfully |
+| `payment.failed` | Wallet Service | Payment Service, Read-Model Service | Money did not move (insufficient balance, etc.) |
+| `payment.refund.requested` | Payment Service | Wallet Service | Start the reverse saga |
+| `payment.refunded` | Wallet Service | Payment Service, Notification Service, Read-Model Service | Reverse transfer completed |
+
+---
+
+## 6. Redis, three distinct uses (do not conflate these)
+
+1. **Idempotency keys** — `idempotency:{key}` — dedupes a retried client
+   request (section 3d).
+2. **Rate limiting / velocity checks** — `ratelimit:{userId}` — a fast,
+   pre-Fraud-Service guard: "max N payments per user per minute."
+3. **BFF read cache** — `cache:transactions:{userId}:{page}` — caches the
+   aggregated transaction-history response so repeated reads don't hit the
+   Read-Model Service every time.
+
+---
+
+## 7. ELK, two roles
+
+1. **Centralized structured logs.** Every service logs JSON with a
+   correlation ID, the payment ID itself, propagated through HTTP headers and
+   Kafka message headers, so Kibana can show one payment's entire journey
+   across BFF → Payment → Wallet → Notification in one search.
+2. **The search index that IS the CQRS read model** (section 3e). The same
+   Elasticsearch cluster that stores logs can hold a separate index for
+   searchable transaction history, two different indices, one purpose-built
+   for search speed, one for observability.
+
+---
+
+## 8. Deployment
+
+- **Monorepo, multiple Gradle modules** (`bff`, `payment-service`,
+  `wallet-service`, ...), one repo, each module independently buildable and
+  runnable. Practical for a portfolio project reviewed end to end, and a real
+  pattern some companies use in practice too.
+- Each module gets its **own Dockerfile**.
+- **`docker-compose.yml`** for local dev: MySQL, Kafka (KRaft mode, no
+  Zookeeper needed), Redis, and, in later phases, TiDB and DynamoDB Local.
+- **Kubernetes manifests** per service for the real deploy target (AWS EKS
+  primary).
+- **ArgoCD** watching the repo for GitOps-style deploys, matching the job's
+  stack exactly.
+- Deliberately **cloud-agnostic manifests** (no AWS-specific glue baked into
+  the app code) so "this also runs on GCP unchanged" is an honest, defensible
+  claim, not a stretch.
+
+---
+
+## 9. Repo layout
+
+```
+hexpay/
+├── plan.md                    (this file)
+├── bff/
+├── payment-service/
+├── wallet-service/
+├── fraud-service/             (phase 2)
+├── user-service/              (phase 3)
+├── read-model-service/        (phase 4)
+├── notification-service/      (phase 5)
+├── docker-compose.yml
+└── k8s/                       (phase 6)
+```
+
+---
+
+## 10. Phased build plan
+
+Same discipline as stashbox: small steps, each one compiling and testable
+before moving to the next. Depth over breadth.
+
+- **Phase 1 (now):** BFF + Payment Service + Wallet Service. One real saga
+  (a P2P/merchant transfer) working end to end over Kafka, with the outbox
+  pattern and both kinds of idempotency. MySQL/Aurora only. This alone proves
+  the hardest part of the whole system.
+- **Phase 2:** Fraud Service + TiDB + the Redis velocity check, inserted into
+  the saga as a risk-check step between `INITIATED` and the wallet transfer.
+- **Phase 3:** User/Merchant Service + DynamoDB, real user/merchant lookups
+  instead of hardcoded IDs.
+- **Phase 4:** Read-Model Service + Elasticsearch, the CQRS read side and
+  searchable transaction history.
+- **Phase 5:** Notification Service (stubbed: log/console, no real SMS/push
+  integration needed for the demo).
+- **Phase 6:** Docker Compose → Kubernetes manifests → ArgoCD, the full
+  deploy story.
+
+---
+
+## 11. Cheat sheet: interview lines this project earns you
+
+- "Each service owns its database; nobody else queries it directly, only its
+  API or its events."
+- "A saga coordinates local transactions across services with events; inside
+  one service, a normal ACID transaction is enough, no saga needed there."
+- "The outbox pattern solves the dual-write problem: the event and the state
+  change commit in the same local transaction, a separate relay publishes it
+  reliably afterward."
+- "I handle two different kinds of idempotency: a client retrying a request,
+  and Kafka redelivering a message, each needs its own dedupe key."
+- "Reads and writes are split: writes go through the saga and stay strict,
+  reads are served from a denormalized Elasticsearch index fed by the same
+  events, CQRS."
