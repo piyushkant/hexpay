@@ -404,22 +404,29 @@ platforms on the other.
 hexpay/
 ├── plan.md                    (this file)
 ├── docker-compose.yml
+├── infra/
+│   └── mysql-init/             (creates each core service's own database)
 ├── backend/                    (Gradle multi-module root)
 │   ├── settings.gradle.kts
 │   ├── build.gradle.kts
-│   ├── bff/
-│   ├── payment-service/
-│   ├── wallet-service/
-│   ├── fraud-service/          (phase 2)
-│   ├── user-service/           (phase 3)
-│   ├── read-model-service/     (phase 4)
-│   ├── notification-service/   (phase 5)
-│   └── k8s/                    (phase 6)
+│   ├── bff/                     (not a core service, stays a sibling to core/)
+│   └── core/                    (own their data; nobody calls them but the BFF)
+│       ├── wallet-service/
+│       ├── payment-service/
+│       ├── fraud-service/       (phase 2)
+│       ├── user-service/        (phase 3)
+│       └── read-model-service/  (phase 4)
+│   (notification-service, phase 5, and k8s/, phase 6, land here too)
 └── frontend/
     ├── web/                     (Vue 3 + TypeScript, updated as each phase lands)
     ├── ios/                     (later, once the backend is complete)
     └── android/                 (later, once the backend is complete)
 ```
+
+Module NAMES stay flat in Gradle (`:wallet-service`, not `:core:wallet-service`),
+`settings.gradle.kts` remaps each one's `projectDir` into `core/`, so the
+nested folder is purely organizational, it doesn't change how you invoke
+`./gradlew :wallet-service:test` etc.
 
 The web app (`frontend/web`) is a thin demo/testing client, deliberately
 kept simple, its point is to make each backend phase visible and testable
@@ -487,10 +494,31 @@ Wallet Service -> Kafka -> Payment Service -> BFF -> client, entirely
 working, with both idempotency mechanisms, the saga, the outbox pattern, and
 one real BFF aggregation, all proven with real runs, not just unit tests.
 
-### Phase 2: risk scoring
+### Phase 2: risk scoring (complete)
 
-Fraud Service + TiDB + the Redis velocity check, inserted into the saga as a
-risk-check step between `INITIATED` and the wallet transfer.
+Fraud Service, hexagonal like the others: a pure domain rule (`FraudRules`,
+no Redis, no TiDB, just numbers and thresholds, fully unit-tested in
+isolation) fed by two outbound ports: `VelocityTracker` (Redis, a fixed-window
+`INCR` + `EXPIRE` rate limit) and `SpendHistoryRepository` (TiDB, one
+transactional insert per check and one analytical `SUM` aggregate over the
+same table, the actual reason TiDB and not plain MySQL belongs here).
+
+The saga topology actually changed, not just grew: Wallet Service no longer
+consumes `payment.initiated` directly, Fraud Service does, and only
+publishes `payment.risk-approved` (which Wallet Service now listens to
+instead) once a payment clears both checks, or `payment.risk-rejected`
+(consumed by Payment Service, reusing the same `INITIATED -> FAILED` state
+transition an insufficient-balance failure uses) if it doesn't.
+
+Verified live, not just with unit tests: a normal payment settled correctly
+through the new four-hop path (Payment Service, Fraud Service, Wallet
+Service, back to Payment Service), and firing enough rapid payments from one
+wallet to cross the velocity limit produced a real `FAILED` payment with the
+exact rejection reason, and confirmed no money moved for the rejected one.
+
+Also: `backend/core/` now groups the three core services (wallet, payment,
+fraud), matching this doc's own "core services" vs "BFF" language directly
+in the folder structure; `bff/` stays a sibling, not nested under `core/`.
 
 ### Phase 3: real user and merchant lookups
 
