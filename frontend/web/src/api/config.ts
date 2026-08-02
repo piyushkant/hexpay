@@ -1,12 +1,8 @@
-// One base URL per backend service. Deliberately NOT a single "API base
-// URL": until the BFF exists (phase 1c), the web app talks to Wallet
-// Service and Payment Service directly, which is an honest, temporary
-// shortcut, not the final architecture (plan.md section 1: "the BFF cannot
-// just read Wallet's database directly", and by extension, the browser
-// shouldn't call core services directly once a BFF exists either). When the
-// BFF lands, swap this file to point everything at it instead.
+// Phase 1c: the browser now talks to ONLY the BFF. Wallet Service and
+// Payment Service still expose their own REST surfaces (useful for testing
+// each in isolation, e.g. with curl), but nothing in this app should call
+// them directly anymore, that was the temporary shortcut phases 1a/1b
+// documented here, now closed.
 export const SERVICE_BASE_URLS = {
-  walletService: "http://localhost:8081",
-  paymentService: "http://localhost:8082",
-  // bff: "http://localhost:8080", // phase 1c, will replace the above
+  bff: "http://localhost:8080",
 } as const;

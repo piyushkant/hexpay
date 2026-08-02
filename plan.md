@@ -462,9 +462,24 @@ MySQL/Aurora only. This alone proves the hardest part of the whole system.
       with a real end-to-end run: initiate, settle, and a retried
       idempotency key returning the original payment untouched. Tests at
       all three layers, same shape as Wallet Service.
-- [ ] **1c. BFF.** Sits in front of Wallet Service and Payment Service so the
-      browser stops calling them directly; forwards the idempotency key
-      rather than re-implementing the check.
+- [x] **1c. BFF.** Sits in front of Wallet Service and Payment Service, the
+      browser calls only this now (`frontend/web/src/api/config.ts` updated
+      accordingly). No domain layer, deliberately: nothing here is a
+      business rule, it is orchestration only. Forwards the idempotency key
+      as-is rather than re-implementing the check, Payment Service still
+      owns the real uniqueness constraint. One genuine aggregation:
+      `GET /payments/{id}` returns the payment plus both wallets, fetched
+      *concurrently* (Kotlin coroutines, `async`/`await`, plan.md section
+      11's "concurrent fan-out"), not sequentially. `GET /payments` (the
+      list) is deliberately left unenriched, per-item enrichment there would
+      mean N+1 downstream calls, exactly the trap a BFF has to avoid.
+      Verified end to end through the BFF alone: full saga, and the
+      aggregated detail view with correct, live balances.
+
+**Phase 1 complete.** Client -> BFF -> Payment Service -> outbox -> Kafka ->
+Wallet Service -> Kafka -> Payment Service -> BFF -> client, entirely
+working, with both idempotency mechanisms, the saga, the outbox pattern, and
+one real BFF aggregation, all proven with real runs, not just unit tests.
 
 ### Phase 2: risk scoring
 

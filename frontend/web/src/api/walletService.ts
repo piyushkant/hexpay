@@ -1,18 +1,18 @@
 import { loggedFetch } from "./http";
 import { SERVICE_BASE_URLS } from "./config";
 
-// Mirrors backend/wallet-service's WalletController exactly: OpenWalletRequest
-// and WalletResponse there, matching shapes here. Each backend service owns
-// its own contract; this file is the frontend's private view of Wallet
-// Service's API, not a shared type.
+// Mirrors backend/bff's WalletProxyController (WalletResponse there), which
+// itself mirrors Wallet Service's own shape. Phase 1c: this now calls the
+// BFF, not Wallet Service directly, so the label below is "BFF", that's
+// genuinely the only service this browser talks to.
 export interface Wallet {
   id: string;
   ownerUserId: string;
   balance: number;
 }
 
-const SERVICE_NAME = "Wallet Service";
-const BASE_URL = SERVICE_BASE_URLS.walletService;
+const SERVICE_NAME = "BFF";
+const BASE_URL = SERVICE_BASE_URLS.bff;
 
 export const walletService = {
   openWallet(ownerUserId: string, openingBalance: number): Promise<Wallet> {
