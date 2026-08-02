@@ -116,6 +116,59 @@ Concretely for **Wallet Service** (the first one we build):
 Every other service repeats this shape. Once you've built one, you've built the
 pattern for all of them.
 
+### 2a. The BFF's hexagon, specifically
+
+The BFF is a hexagon too, but its shape is different enough to draw on its
+own. It owns no database of its own; its outbound adapters call **other
+services' APIs** and a **shared external cache/search index**, not a datastore
+it controls.
+
+```
+                                  ┌───────────────────────────────┐
+ Mobile / Web ────── calls ─────►│  adapter/in/web                 │
+ client                          │  PaymentController, etc.        │  INBOUND ADAPTER
+                                  └────────────────┬─────────────────┘
+                                                   │ calls
+                                                   ▼
+                                  ┌───────────────────────────────┐
+                                  │  inbound port (use case)        │
+                                  │  e.g. InitiatePaymentUseCase    │
+                                  └────────────────┬─────────────────┘
+                                                   │ implements
+                                                   ▼
+                                  ┌───────────────────────────────┐
+                                  │  APPLICATION SERVICE            │  THE "DOMAIN" HERE IS
+                                  │  thin: aggregation, response    │  DELIBERATELY THIN.
+                                  │  shaping, idempotency checks.   │  THE REAL BUSINESS
+                                  │  No deep business rules, those  │  RULES LIVE IN THE
+                                  │  live in the core services.     │  CORE SERVICES BELOW.
+                                  └──┬───────────┬───────────┬───┬──┘
+                                     │           │           │   │
+                     outbound ports ▼           ▼           ▼   ▼
+                          ┌───────────┐┌───────────┐┌──────────┐┌─────────┐
+                          │ Payment   ││ History   ││Idempot-  ││ Cache   │
+                          │ Service   ││ Query     ││ency      ││ Port    │
+                          │ Client    ││ Port      ││Store Port││         │
+                          │ (port)    ││ (port)    ││(port)    ││ (port)  │
+                          └─────┬─────┘└─────┬─────┘└────┬─────┘└────┬────┘
+                                │            │            │           │
+                     adapters   ▼            ▼            ▼           ▼
+                          HTTP client   Elasticsearch   Redis       Redis
+                          to Payment    client (reads   (SETNX on   (GET/SET
+                          Service       the read model  a retried   a cached
+                          (REST)        built by CQRS)  request)    response)
+```
+
+**What's different from Wallet Service's hexagon:** Wallet Service's outbound
+adapters plug into a database and a message bus *it owns* (MySQL, a Kafka
+producer). The BFF's outbound adapters plug into *other services' APIs* and a
+*shared, external* Redis/Elasticsearch, it owns none of that data itself. Its
+domain is deliberately thin, aggregation and response-shaping rules, not deep
+business rules, those stay downstream in the core services. That thinness is
+not a shortcut, it's the whole point of the pattern: a BFF is allowed to be
+shallow on business logic because its job is orchestration for one specific
+frontend, not being a source of truth.
+
 ---
 
 ## 3. The new part: how services stay correct together
