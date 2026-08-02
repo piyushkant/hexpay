@@ -474,7 +474,13 @@ MySQL/Aurora only. This alone proves the hardest part of the whole system.
       list) is deliberately left unenriched, per-item enrichment there would
       mean N+1 downstream calls, exactly the trap a BFF has to avoid.
       Verified end to end through the BFF alone: full saga, and the
-      aggregated detail view with correct, live balances.
+      aggregated detail view with correct, live balances. Both HTTP clients
+      run behind a circuit breaker (Resilience4j, same pattern as
+      stashbox's AI adapter): reads degrade gracefully (empty list / null)
+      when a downstream is unreachable, writes do not get a silent
+      fallback, since faking a successful wallet creation or payment
+      initiation would be actively wrong, not just unhelpful. Proven with a
+      test pointed at a dead port, not just claimed.
 
 **Phase 1 complete.** Client -> BFF -> Payment Service -> outbox -> Kafka ->
 Wallet Service -> Kafka -> Payment Service -> BFF -> client, entirely
