@@ -43,5 +43,44 @@ services:
     ports:
       - "6379:6379"
 
+  # TiDB, phase 2 (Fraud Service). Even "single node" TiDB is a real
+  # distributed system: PD (placement driver, cluster coordination), TiKV
+  # (the actual storage), and TiDB itself (the MySQL-compatible SQL layer on
+  # top). Fraud Service talks only to tidb's port 4000; pd and tikv are
+  # internal to the cluster.
+  pd:
+    image: pingcap/pd:v8.1.0
+    container_name: hexpay-pd
+    command:
+      - --name=pd0
+      - --client-urls=http://0.0.0.0:2379
+      - --peer-urls=http://0.0.0.0:2380
+      - --advertise-client-urls=http://pd:2379
+      - --advertise-peer-urls=http://pd:2380
+      - --data-dir=/data/pd0
+
+  tikv:
+    image: pingcap/tikv:v8.1.0
+    container_name: hexpay-tikv
+    command:
+      - --addr=0.0.0.0:20160
+      - --advertise-addr=tikv:20160
+      - --data-dir=/data/tikv0
+      - --pd=pd:2379
+    depends_on:
+      - pd
+
+  tidb:
+    image: pingcap/tidb:v8.1.0
+    container_name: hexpay-tidb
+    ports:
+      - "4000:4000"
+    command:
+      - --store=tikv
+      - --path=pd:2379
+      - --advertise-address=tidb
+    depends_on:
+      - tikv
+
 volumes:
   hexpay-mysql-data:
