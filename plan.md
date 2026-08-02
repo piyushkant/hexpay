@@ -451,13 +451,20 @@ MySQL/Aurora only. This alone proves the hardest part of the whole system.
       `payment.settled`/`payment.failed`, and a small REST surface for
       creating/reading wallets. Tests at all three layers (domain, service,
       web slice), same shape as stashbox.
-- [ ] **1b. Payment Service.** The saga orchestrator: `PaymentRequest` domain
+- [x] **1b. Payment Service.** The saga orchestrator: `PaymentRequest` domain
       with its state machine (`INITIATED -> SETTLED/FAILED`), the outbox
-      table plus a scheduled poller publishing to Kafka reliably, and a
-      consumer for Wallet Service's result events.
-- [ ] **1c. BFF.** `POST /payments`, client-facing idempotency via an
-      `Idempotency-Key` header, calls Payment Service to start the saga,
-      returns status.
+      table plus a scheduled relay publishing to Kafka reliably (`FOR UPDATE
+      SKIP LOCKED` for concurrency-safe polling), a consumer for Wallet
+      Service's result events, and client-facing idempotency via a required
+      `idempotencyKey` in the request body (a unique DB constraint, not a
+      racy check-then-insert). `POST /payments` exposed directly for now,
+      the same temporary shortcut as Wallet Service's REST surface. Verified
+      with a real end-to-end run: initiate, settle, and a retried
+      idempotency key returning the original payment untouched. Tests at
+      all three layers, same shape as Wallet Service.
+- [ ] **1c. BFF.** Sits in front of Wallet Service and Payment Service so the
+      browser stops calling them directly; forwards the idempotency key
+      rather than re-implementing the check.
 
 ### Phase 2: risk scoring
 

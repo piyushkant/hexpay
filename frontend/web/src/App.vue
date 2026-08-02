@@ -3,12 +3,29 @@ import { ref } from "vue";
 import AppHeader from "./components/AppHeader.vue";
 import WalletCreateForm from "./components/WalletCreateForm.vue";
 import WalletList from "./components/WalletList.vue";
+import TransferForm from "./components/TransferForm.vue";
+import PaymentList from "./components/PaymentList.vue";
 import ActivityLogPanel from "./components/ActivityLogPanel.vue";
 
 const walletList = ref<InstanceType<typeof WalletList> | null>(null);
+const transferForm = ref<InstanceType<typeof TransferForm> | null>(null);
+const paymentList = ref<InstanceType<typeof PaymentList> | null>(null);
 
 function onWalletCreated() {
   walletList.value?.refresh();
+  transferForm.value?.loadWallets();
+}
+
+function onPaymentInitiated() {
+  paymentList.value?.refreshAndPoll();
+  transferForm.value?.loadWallets();
+  // The transfer settles asynchronously over Kafka; give the saga a moment
+  // to finish, then pull fresh balances so the wallet cards reflect it
+  // without the user needing to click Refresh themselves.
+  setTimeout(() => {
+    walletList.value?.refresh();
+    transferForm.value?.loadWallets();
+  }, 1500);
 }
 </script>
 
@@ -20,6 +37,8 @@ function onWalletCreated() {
       <section class="main-column">
         <WalletCreateForm @created="onWalletCreated" />
         <WalletList ref="walletList" />
+        <TransferForm ref="transferForm" @initiated="onPaymentInitiated" />
+        <PaymentList ref="paymentList" />
       </section>
 
       <ActivityLogPanel class="log-column" />
