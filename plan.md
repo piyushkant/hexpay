@@ -352,11 +352,11 @@ outbox            id, aggregate_id, event_type, payload_json, published (bool), 
 
 ## 6. Redis, three distinct uses (do not conflate these)
 
-1. **Idempotency keys** — `idempotency:{key}` — dedupes a retried client
+1. **Idempotency keys**, `idempotency:{key}`: dedupes a retried client
    request (section 3d).
-2. **Rate limiting / velocity checks** — `ratelimit:{userId}` — a fast,
-   pre-Fraud-Service guard: "max N payments per user per minute."
-3. **BFF read cache** — `cache:transactions:{userId}:{page}` — caches the
+2. **Rate limiting / velocity checks**, `ratelimit:{userId}`: a fast,
+   pre-Fraud-Service guard, "max N payments per user per minute."
+3. **BFF read cache**, `cache:transactions:{userId}:{page}`: caches the
    aggregated transaction-history response so repeated reads don't hit the
    Read-Model Service every time.
 
@@ -415,22 +415,55 @@ hexpay/
 ## 10. Phased build plan
 
 Same discipline as stashbox: small steps, each one compiling and testable
-before moving to the next. Depth over breadth.
+before moving to the next. Depth over breadth. Status is tracked here as we
+go, checked off as each step lands.
 
-- **Phase 1 (now):** BFF + Payment Service + Wallet Service. One real saga
-  (a P2P/merchant transfer) working end to end over Kafka, with the outbox
-  pattern and both kinds of idempotency. MySQL/Aurora only. This alone proves
-  the hardest part of the whole system.
-- **Phase 2:** Fraud Service + TiDB + the Redis velocity check, inserted into
-  the saga as a risk-check step between `INITIATED` and the wallet transfer.
-- **Phase 3:** User/Merchant Service + DynamoDB, real user/merchant lookups
-  instead of hardcoded IDs.
-- **Phase 4:** Read-Model Service + Elasticsearch, the CQRS read side and
-  searchable transaction history.
-- **Phase 5:** Notification Service (stubbed: log/console, no real SMS/push
-  integration needed for the demo).
-- **Phase 6:** Docker Compose → Kubernetes manifests → ArgoCD, the full
-  deploy story.
+### Phase 1 (in progress): one real saga, end to end
+
+BFF + Payment Service + Wallet Service. One P2P/merchant transfer working
+over Kafka, with the outbox pattern and both kinds of idempotency.
+MySQL/Aurora only. This alone proves the hardest part of the whole system.
+
+- [x] **1a. Wallet Service.** Hexagonal (domain, ports, adapters), the
+      `WalletTransfer` domain service, optimistic locking on `Wallet` via
+      `@Version`, event-consumer idempotency via a `processed_payment` unique
+      key, a Kafka consumer on `payment.initiated`, a Kafka producer for
+      `payment.settled`/`payment.failed`, and a small REST surface for
+      creating/reading wallets. Tests at all three layers (domain, service,
+      web slice), same shape as stashbox.
+- [ ] **1b. Payment Service.** The saga orchestrator: `PaymentRequest` domain
+      with its state machine (`INITIATED -> SETTLED/FAILED`), the outbox
+      table plus a scheduled poller publishing to Kafka reliably, and a
+      consumer for Wallet Service's result events.
+- [ ] **1c. BFF.** `POST /payments`, client-facing idempotency via an
+      `Idempotency-Key` header, calls Payment Service to start the saga,
+      returns status.
+
+### Phase 2: risk scoring
+
+Fraud Service + TiDB + the Redis velocity check, inserted into the saga as a
+risk-check step between `INITIATED` and the wallet transfer.
+
+### Phase 3: real user and merchant lookups
+
+User/Merchant Service + DynamoDB (partition key design, a GSI for QR code
+lookup), replacing hardcoded IDs.
+
+### Phase 4: CQRS read side
+
+Read-Model Service + Elasticsearch, consuming every payment lifecycle event
+into a searchable transaction-history index, separate from the write-side
+databases.
+
+### Phase 5: notifications
+
+Notification Service (stubbed: log/console, no real SMS/push integration
+needed for the demo), consuming the final saga events.
+
+### Phase 6: deployment
+
+Docker Compose, then Kubernetes manifests, then ArgoCD, the full deploy
+story described in section 8.
 
 ---
 
