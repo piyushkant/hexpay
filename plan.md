@@ -396,19 +396,39 @@ outbox            id, aggregate_id, event_type, payload_json, published (bool), 
 
 ## 9. Repo layout
 
+Backend and frontend are split at the top level, matching the two-sided
+nature of the project: multiple JVM services on one side, multiple client
+platforms on the other.
+
 ```
 hexpay/
 ├── plan.md                    (this file)
-├── bff/
-├── payment-service/
-├── wallet-service/
-├── fraud-service/             (phase 2)
-├── user-service/              (phase 3)
-├── read-model-service/        (phase 4)
-├── notification-service/      (phase 5)
 ├── docker-compose.yml
-└── k8s/                       (phase 6)
+├── backend/                    (Gradle multi-module root)
+│   ├── settings.gradle.kts
+│   ├── build.gradle.kts
+│   ├── bff/
+│   ├── payment-service/
+│   ├── wallet-service/
+│   ├── fraud-service/          (phase 2)
+│   ├── user-service/           (phase 3)
+│   ├── read-model-service/     (phase 4)
+│   ├── notification-service/   (phase 5)
+│   └── k8s/                    (phase 6)
+└── frontend/
+    ├── web/                     (Vue 3 + TypeScript, updated as each phase lands)
+    ├── ios/                     (later, once the backend is complete)
+    └── android/                 (later, once the backend is complete)
 ```
+
+The web app (`frontend/web`) is a thin demo/testing client, deliberately
+kept simple, its point is to make each backend phase visible and testable
+as it's built, not to be a polished product UI. Its activity log panel logs
+every API call in real time, labeled with the backend service it hit, so
+the architecture is visible while clicking around, not just in the network
+tab. `frontend/web/src/api/config.ts` is updated to point at the BFF once
+it exists (phase 1c), replacing the direct-to-Wallet-Service wiring used
+for now.
 
 ---
 
