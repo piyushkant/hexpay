@@ -1,0 +1,29 @@
+# OS
+.DS_Store
+Thumbs.db
+
+# IDE
+.idea/
+.vscode/
+*.iml
+*.ipr
+*.iws
+.fleet/
+
+# Gradle / Kotlin / JVM
+.gradle/
+build/
+!gradle/wrapper/gradle-wrapper.jar
+local.properties
+*.log
+*.hprof
+
+# Env / secrets
+.env
+.env.*
+!.env.example
+*.pem
+secrets.*
+
+# Misc
+*.tmp
