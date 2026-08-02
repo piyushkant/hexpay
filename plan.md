@@ -12,8 +12,8 @@ never needed: **multiple services that must stay correct together** (saga,
 outbox, idempotency, CQRS). If you have not read the stashbox architecture doc,
 you don't need it to follow this one, everything here is explained from scratch.
 
-Built with Claude Code end to end (the AI-assisted engineering part of the job
-this is aimed at).
+Built with Claude Code end to end, as a demonstration of AI-assisted engineering
+applied to a non-trivial distributed system, not just simple CRUD.
 
 ---
 
@@ -177,7 +177,7 @@ separate saga steps (debit, then credit)?** Because both wallets live in the
 transaction can debit one row and credit another atomically, no saga needed
 for that part. Sagas are for coordinating **across** services that do not share
 a database; inside one service, use a normal ACID transaction. This distinction
-is exactly the kind of trade-off a system design interview asks about.
+is exactly the kind of trade-off worth being able to explain clearly.
 
 **Compensating action, made concrete: refunds.** A settled payment can be
 refunded. Payment Service starts a *new*, reverse saga: publish
@@ -210,8 +210,8 @@ successful. If the publish fails, the row just stays unpublished and gets
 retried on the next poll, nothing is lost, because the source of truth (the
 outbox row) was safely committed to the database from the start.
 
-*Production-grade upgrade, worth naming in an interview even though HexPay's
-MVP uses the simpler poller:* Debezium or another CDC (change-data-capture)
+*Production-grade upgrade, worth knowing even though HexPay's MVP uses the
+simpler poller:* Debezium or another CDC (change-data-capture)
 tool reads the database's write-ahead log directly and streams outbox rows to
 Kafka with lower latency and no polling delay.
 
@@ -235,8 +235,8 @@ if it's already there.
 
 These are genuinely different problems (a client retrying an HTTP call vs. a
 message bus redelivering an event) with genuinely different fixes. Keeping them
-distinct, instead of hand-waving "idempotency" as one thing, is a strong signal
-in an interview.
+distinct, instead of hand-waving "idempotency" as one thing, is worth
+understanding precisely.
 
 ### 3e. CQRS: writing money and reading history are different problems
 
@@ -333,8 +333,8 @@ outbox            id, aggregate_id, event_type, payload_json, published (bool), 
   Zookeeper needed), Redis, and, in later phases, TiDB and DynamoDB Local.
 - **Kubernetes manifests** per service for the real deploy target (AWS EKS
   primary).
-- **ArgoCD** watching the repo for GitOps-style deploys, matching the job's
-  stack exactly.
+- **ArgoCD** watching the repo for GitOps-style deploys, a common pattern at
+  companies running Kubernetes at scale.
 - Deliberately **cloud-agnostic manifests** (no AWS-specific glue baked into
   the app code) so "this also runs on GCP unchanged" is an honest, defensible
   claim, not a stretch.
@@ -381,10 +381,10 @@ before moving to the next. Depth over breadth.
 
 ---
 
-## 11. Where the two hardest must-haves show up, concretely
+## 11. Where NoSQL, distributed caching, and concurrency show up, concretely
 
-Most job requirements fall out of the architecture naturally. Two needed
-deliberate design, not just "the tech is used somewhere":
+Most backend-role requirements fall out of the architecture naturally. Two
+skills needed deliberate design, not just "the tech is used somewhere":
 
 **NoSQL, hands-on.** User/Merchant Service (phase 3) runs on DynamoDB on
 purpose, not MySQL. Two things make this a real demonstration rather than a
@@ -428,7 +428,7 @@ wrong, can be briefly unavailable under partition), Read-Model Service is
 
 ---
 
-## 12. Cheat sheet: interview lines this project earns you
+## 12. Cheat sheet: what this project teaches, in one line each
 
 - "Each service owns its database; nobody else queries it directly, only its
   API or its events."
