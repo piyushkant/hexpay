@@ -9,11 +9,16 @@ import org.springframework.web.servlet.config.annotation.WebMvcConfigurer
 // instead and this becomes unnecessary for the browser's normal path; kept
 // permissive here only because this is local development, not a deployed
 // service.
+//
+// Uses allowedOriginPatterns with a wildcard port rather than a fixed
+// allowedOrigins("http://localhost:5173"): Vite picks the next free port
+// (5174, 5175, ...) whenever 5173 is already taken by another project, and a
+// hardcoded port would silently break CORS every time that happens.
 @Configuration
 class WebConfig : WebMvcConfigurer {
 	override fun addCorsMappings(registry: CorsRegistry) {
 		registry.addMapping("/**")
-			.allowedOrigins("http://localhost:5173")
+			.allowedOriginPatterns("http://localhost:*")
 			.allowedMethods("GET", "POST", "PUT", "DELETE")
 	}
 }
