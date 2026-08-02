@@ -381,7 +381,54 @@ before moving to the next. Depth over breadth.
 
 ---
 
-## 11. Cheat sheet: interview lines this project earns you
+## 11. Where the two hardest must-haves show up, concretely
+
+Most job requirements fall out of the architecture naturally. Two needed
+deliberate design, not just "the tech is used somewhere":
+
+**NoSQL, hands-on.** User/Merchant Service (phase 3) runs on DynamoDB on
+purpose, not MySQL. Two things make this a real demonstration rather than a
+checkbox: a **partition key** design (`userId`/`merchantId`) built for
+single-digit-millisecond lookups at high read volume with no joins, and a
+**GSI** (Global Secondary Index) for "look up merchant by QR code", a
+different access pattern than "look up user by ID". Designing access patterns
+up front is the actual DynamoDB skill.
+
+**Distributed caching.** The word "distributed" is not decoration: a local,
+in-process cache is not distributed caching, it becomes distributed the
+moment it is shared across multiple stateless service instances. BFF and
+every service run as multiple replicas in Kubernetes (phase 6), and Redis's
+three roles (section 6) all depend on that sharing, an idempotency key set by
+one BFF instance must be visible to a retry that lands on a *different*
+instance a second later.
+
+**Concurrency, four concrete mechanisms, not just familiarity with the word:**
+- **Optimistic locking on `Wallet.version`.** Two simultaneous transfers
+  hitting the same wallet must not both silently succeed. A version column
+  plus a conditional update means the second writer gets a conflict and
+  retries; provable with a test that fires two concurrent transfers at one
+  wallet.
+- **Kafka partitioned by entity ID.** `payment.*` topics are partitioned by
+  `walletId`, so events for one wallet stay strictly ordered (same partition,
+  same consumer) while different wallets process in parallel across
+  partitions, ordering and throughput at the same time.
+- **Concurrency-safe outbox polling.** Once Payment Service runs multiple
+  replicas, two pollers must not publish the same outbox row twice.
+  `SELECT ... FOR UPDATE SKIP LOCKED` lets each instance claim a different
+  batch of unpublished rows without blocking or duplicating.
+- **Concurrent fan-out in the BFF.** When the BFF needs Wallet + User + Fraud
+  data for one response, it calls them concurrently (Kotlin coroutines,
+  `async`/`awaitAll`), not sequentially, the everyday concurrency work a BFF
+  does.
+
+**Distributed computing** is really sections 3-3e as a whole, made explicit
+per service with the CAP trade-off named: Wallet Service is **CP** (never
+wrong, can be briefly unavailable under partition), Read-Model Service is
+**AP** (always answers, can lag a few seconds behind the write side).
+
+---
+
+## 12. Cheat sheet: interview lines this project earns you
 
 - "Each service owns its database; nobody else queries it directly, only its
   API or its events."
@@ -395,3 +442,7 @@ before moving to the next. Depth over breadth.
 - "Reads and writes are split: writes go through the saga and stay strict,
   reads are served from a denormalized Elasticsearch index fed by the same
   events, CQRS."
+- "Distributed caching only means something once the cache is shared across
+  multiple instances of a service, not just 'I added Redis'."
+- "Optimistic locking, partition-by-key ordering, and SKIP LOCKED are how I
+  handle concurrency without reaching for a distributed lock by default."
